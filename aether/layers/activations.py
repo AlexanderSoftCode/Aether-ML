@@ -5,10 +5,19 @@ import aether.custom_kernels.relu_kernel as gpu_relu
 from aether.base import Layer
 
 
+def _require_output_cache(layer):
+    if layer.output is None:
+        raise RuntimeError(
+            f"[aether] {type(layer).__name__}.backward() called without a preceding "
+            "training=True forward pass."
+        )
+
+
 class ReLU(Layer):
     """Rectified Linear Unit activation function: `f(x) = max(0, x)`."""
     def __init__(self):
         super().__init__()
+        self.output = None
         self.forward = self._forward_fallback
         self.backward = self._backward_fallback
 
@@ -23,17 +32,21 @@ class ReLU(Layer):
 
     def _forward_fallback(self, inputs, training):
         xp = config.get_array_module(inputs)
-        self.output = xp.maximum(0, inputs)
-        return self.output
+        output = xp.maximum(0, inputs)
+        self.output = output if training else None
+        return output
 
     def _backward_gpu(self, dvalues):
+        _require_output_cache(self)
         # One pass instead of a bool mask plus a mixed-dtype multiply. A select, so a
         # NaN gradient at an inactive unit becomes 0 rather than NaN * 0.
         self.dinputs = gpu_relu.relu_backward(dvalues, self.output)
         return self.dinputs
 
     def _backward_fallback(self, dvalues):
-        self.dinputs = dvalues * (self.output > 0)
+        _require_output_cache(self)
+        xp = config.get_array_module(dvalues)
+        self.dinputs = xp.where(self.output > 0, dvalues, dvalues.dtype.type(0))
         return self.dinputs
 
 @config.fuse_kernel()
@@ -67,6 +80,7 @@ class LeakyReLU(Layer):
     def __init__(self, alpha=0.01):
         super().__init__()
         self.alpha = alpha
+        self.output = None
         self.precision_policy = config.DTypePolicy(compute_dtype=None)
         self._alpha_compute = self.precision_policy.cast_to_compute(np.float32(self.alpha))
 
@@ -88,19 +102,23 @@ class LeakyReLU(Layer):
             self.backward = self._backward_fallback
 
     def _forward_gpu(self, inputs, training):
-        self.output = _fused_leaky_relu_forward(inputs, self._alpha_compute)
-        return self.output
+        output = _fused_leaky_relu_forward(inputs, self._alpha_compute)
+        self.output = output if training else None
+        return output
 
     def _backward_gpu(self, dvalues):
+        _require_output_cache(self)
         self.dinputs = _fused_leaky_relu_backward(dvalues, self.output, self._alpha_compute)
         return self.dinputs
 
     def _forward_fallback(self, inputs, training):
         xp = config.get_array_module(inputs)
-        self.output = xp.maximum(0, inputs) + self.alpha * xp.minimum(0, inputs)
-        return self.output
+        output = xp.maximum(0, inputs) + self.alpha * xp.minimum(0, inputs)
+        self.output = output if training else None
+        return output
 
     def _backward_fallback(self, dvalues):
+        _require_output_cache(self)
         self.dinputs = dvalues * (1.0 - (self.output <= 0) * (1.0 - self.alpha))
         return self.dinputs
 
