@@ -195,6 +195,7 @@ class TestDeviceMigration(ModelIntegrationBaseCase):
         X, y = self.make_synthetic_image_data(n_samples=16, height=8, width=8)
         model = self._build_bn_model()
         model.train(X, y, epochs=1, verbose=0)
+        self.assertIsNone(model.layers[2].output)
         gpu_logits = config.to_device(model.predict(X, return_logits=True), target="numpy")
 
         model.to("numpy")
@@ -202,12 +203,15 @@ class TestDeviceMigration(ModelIntegrationBaseCase):
         self.assertEqual(model._forward_layers, tuple(model.layers))
         cpu_logits = model.predict(X_cpu, return_logits=True)
         np.testing.assert_allclose(cpu_logits, gpu_logits, rtol=1e-4, atol=1e-4)
-        self.assertGreaterEqual(model.layers[2].output.min(), 0.0)
 
         model.to("cupy")
         self.assertEqual(self._activations(model._forward_layers), [])
         regpu_logits = config.to_device(model.predict(X, return_logits=True), target="numpy")
         np.testing.assert_allclose(regpu_logits, gpu_logits, rtol=1e-4, atol=1e-4)
+
+        model.to("numpy")
+        model.forward(X_cpu, training=True)
+        self.assertGreaterEqual(model.layers[2].output.min(), 0.0)
 
     def test_loaded_model_refuses_batchnorm_activation(self):
         """Fusion isn't saved: the manifest keeps every layer, and load() fuses again."""

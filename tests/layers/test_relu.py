@@ -10,7 +10,7 @@ class TestReLU(base_case.AetherBaseLayerTestCase):
         )
 
     def test_forward_pass(self):
-        """Verify that the layer correctly outputs max(0, x)."""
+        """Verify that the layer correctly outputs max(0, x) and does not cache during inference."""
 
         # Setup input with negative, zero, and positive values
         inputs = self.xp.array([
@@ -23,10 +23,9 @@ class TestReLU(base_case.AetherBaseLayerTestCase):
             [0.5, 2.0, 5.0]
         ], dtype=self.xp.float32)
 
-        # Execute forward pass using the instance layer
-        self.layer.forward(inputs, training=False)
+        actual_output = self.layer.forward(inputs, training=False)
 
-        actual_output = self.layer.output
+        self.assertIsNone(self.layer.output)
         self.xp.testing.assert_array_almost_equal(
             actual_output,
             expected_output,
@@ -52,7 +51,7 @@ class TestReLU(base_case.AetherBaseLayerTestCase):
             [0.0, 0.0, 0.5, 0.5]
         ], dtype=self.xp.float32)
 
-        self.layer.forward(inputs, training=False)
+        self.layer.forward(inputs, training=True)
         self.layer.backward(dvalues)
 
         actual_dinputs = self.layer.dinputs
@@ -63,6 +62,19 @@ class TestReLU(base_case.AetherBaseLayerTestCase):
             decimal=4,
             err_msg="Backward pass failed: gradient routing mismatch."
         )
+
+    def test_inference_clears_forward_cache(self):
+        """Inference forward releases any cached training activation and blocks backward()."""
+        inputs = self.xp.array([[-1.0, 2.0, 0.0]], dtype=self.xp.float32)
+        dvalues = self.xp.ones_like(inputs)
+
+        self.layer.forward(inputs, training=True)
+        self.assertIsNotNone(self.layer.output)
+
+        self.layer.forward(inputs, training=False)
+        self.assertIsNone(self.layer.output)
+        with self.assertRaises(RuntimeError):
+            self.layer.backward(dvalues)
 
     def test_forward_does_not_mutate_input(self):
         """Forward pass should not alter incoming inputs."""
@@ -96,14 +108,12 @@ class TestReLU(base_case.AetherBaseLayerTestCase):
 
     def test_backward_mixed_dtypes_and_nan(self):
         """fp16 output with fp32 dvalues keeps dvalues' dtype; a NaN gradient at an
-        inactive unit is zeroed by the GPU select but propagates through the
-        fallback's multiply."""
+        inactive unit is zeroed on both CPU and GPU backends."""
         layer = self.make_built_layer(ReLU, input_shape=(5,))
         inputs = self.xp.array([[-2.0, 0.0, 2.0, 3.0, 1.0]], dtype=self.xp.float16)
         dvalues = self.xp.array([[5.0, float("nan"), 7.0, -1.0, float("nan")]],
                                 dtype=self.xp.float32)
-        inactive_nan = 0.0 if self.backend_name == "cupy" else float("nan")
-        expected = self.xp.array([[0.0, inactive_nan, 7.0, -1.0, float("nan")]],
+        expected = self.xp.array([[0.0, 0.0, 7.0, -1.0, float("nan")]],
                                  dtype=self.xp.float32)
 
         layer.forward(inputs, training=True)
